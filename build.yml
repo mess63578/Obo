@@ -1,0 +1,501 @@
+name: Build Snow Wallpaper APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/snow app/src/main/res/xml
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "SnowWallpaper"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=false
+          kotlin.code.style=official
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.snow"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.snowwallpaper"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 2
+                  versionName = "2.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature
+                  android:name="android.software.live_wallpaper"
+                  android:required="true" />
+
+              <application
+                  android:label="Снег"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".SnowWallpaperService"
+                      android:exported="true"
+                      android:label="Снег"
+                      android:permission="android.permission.BIND_WALLPAPER">
+                      <intent-filter>
+                          <action android:name="android.service.wallpaper.WallpaperService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.service.wallpaper"
+                          android:resource="@xml/snow_wallpaper" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/snow_wallpaper.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+              android:settingsActivity="com.example.snow.MainActivity" />
+          EOF
+          cat > app/src/main/java/com/example/snow/MainActivity.kt <<'EOF'
+          package com.example.snow
+
+          import android.app.Activity
+          import android.app.WallpaperManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Matrix
+          import android.media.ExifInterface
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.File
+          import java.io.FileOutputStream
+
+          class MainActivity : Activity() {
+
+              private val reqPick = 1
+              private lateinit var preview: ImageView
+              private val prefs by lazy { getSharedPreferences("snow", MODE_PRIVATE) }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(32), dp(20), dp(24))
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "❄️ Снежные обои"
+                      textSize = 26f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, dp(16))
+                  })
+
+                  preview = ImageView(this).apply {
+                      scaleType = ImageView.ScaleType.CENTER_CROP
+                      setBackgroundColor(0xFF22304A.toInt())
+                  }
+                  root.addView(
+                      preview,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220))
+                  )
+
+                  root.addView(button("Выбрать картинку") { pickImage() })
+                  root.addView(button("Убрать картинку (тёмный фон)") {
+                      File(filesDir, "bg.jpg").delete()
+                      showPreview()
+                  })
+
+                  slider(root, "Количество снега", "density")
+                  slider(root, "Скорость", "speed")
+                  slider(root, "Размер снежинок", "size")
+
+                  root.addView(button("Установить обои") { applyWallpaper() })
+
+                  root.addView(TextView(this).apply {
+                      text = "В окне предпросмотра нажми «Установить» и выбери " +
+                          "«Экран блокировки» (или «Оба экрана»)."
+                      textSize = 14f
+                      setPadding(0, dp(16), 0, 0)
+                  })
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+                  showPreview()
+              }
+
+              private fun button(t: String, onClick: () -> Unit): Button {
+                  return Button(this).apply {
+                      text = t
+                      textSize = 16f
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = dp(12) }
+                      setOnClickListener { onClick() }
+                  }
+              }
+
+              private fun slider(root: LinearLayout, title: String, key: String) {
+                  root.addView(TextView(this).apply {
+                      text = title
+                      textSize = 16f
+                      setPadding(0, dp(16), 0, 0)
+                  })
+                  root.addView(SeekBar(this).apply {
+                      max = 100
+                      progress = prefs.getInt(key, 50)
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                              prefs.edit().putInt(key, p).apply()
+                          }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}
+                          override fun onStopTrackingTouch(s: SeekBar?) {}
+                      })
+                  })
+              }
+
+              private fun pickImage() {
+                  val i = Intent(Intent.ACTION_GET_CONTENT)
+                      .setType("image/*")
+                      .addCategory(Intent.CATEGORY_OPENABLE)
+                  startActivityForResult(Intent.createChooser(i, "Выбери картинку"), reqPick)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqPick && resultCode == RESULT_OK) {
+                      val uri = data?.data
+                      if (uri != null) saveImage(uri)
+                  }
+              }
+
+              private fun saveImage(uri: Uri) {
+                  try {
+                      val dm = resources.displayMetrics
+
+                      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                      contentResolver.openInputStream(uri)!!.use {
+                          BitmapFactory.decodeStream(it, null, bounds)
+                      }
+                      var sample = 1
+                      while (bounds.outWidth / (sample * 2) >= dm.widthPixels &&
+                          bounds.outHeight / (sample * 2) >= dm.heightPixels
+                      ) sample *= 2
+
+                      val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                      var bmp: Bitmap = contentResolver.openInputStream(uri)!!.use {
+                          BitmapFactory.decodeStream(it, null, opts)
+                      } ?: throw IllegalStateException("decode failed")
+
+                      val orientation = try {
+                          contentResolver.openInputStream(uri)!!.use {
+                              ExifInterface(it).getAttributeInt(
+                                  ExifInterface.TAG_ORIENTATION,
+                                  ExifInterface.ORIENTATION_NORMAL
+                              )
+                          }
+                      } catch (e: Exception) {
+                          ExifInterface.ORIENTATION_NORMAL
+                      }
+                      val m = Matrix()
+                      when (orientation) {
+                          ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                          ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                          ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                      }
+                      if (!m.isIdentity) {
+                          bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                      }
+
+                      val tmp = File(filesDir, "bg.tmp")
+                      FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                      tmp.renameTo(File(filesDir, "bg.jpg"))
+                      bmp.recycle()
+
+                      showPreview()
+                      Toast.makeText(this, "Картинка загружена", Toast.LENGTH_SHORT).show()
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Не удалось загрузить картинку", Toast.LENGTH_LONG).show()
+                  }
+              }
+
+              private fun showPreview() {
+                  val f = File(filesDir, "bg.jpg")
+                  if (f.exists()) {
+                      val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                      preview.setImageBitmap(BitmapFactory.decodeFile(f.path, o))
+                  } else {
+                      preview.setImageDrawable(null)
+                  }
+              }
+
+              private fun applyWallpaper() {
+                  val i = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
+                      WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                      ComponentName(this, SnowWallpaperService::class.java)
+                  )
+                  try {
+                      startActivity(i)
+                  } catch (e: Exception) {
+                      startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/snow/SnowWallpaperService.kt <<'EOF'
+          package com.example.snow
+
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.LinearGradient
+          import android.graphics.Paint
+          import android.graphics.Rect
+          import android.graphics.Shader
+          import android.os.Handler
+          import android.os.Looper
+          import android.service.wallpaper.WallpaperService
+          import android.view.SurfaceHolder
+          import java.io.File
+          import java.util.Random
+          import kotlin.math.sin
+
+          class SnowWallpaperService : WallpaperService() {
+
+              override fun onCreateEngine(): Engine = SnowEngine()
+
+              private class Flake(
+                  var x: Float, var y: Float,
+                  val r: Float, val v: Float,
+                  var ph: Float, val z: Float
+              )
+
+              inner class SnowEngine : Engine() {
+
+                  private val handler = Handler(Looper.getMainLooper())
+                  private val rnd = Random()
+                  private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                  private val flakes = ArrayList<Flake>()
+                  private val frame = Runnable { drawFrame() }
+
+                  private var w = 0
+                  private var h = 0
+                  private var visible = false
+                  private var last = 0L
+
+                  private var bg: Bitmap? = null
+                  private var bgStamp = -1L
+
+                  private var count = 120
+                  private var speed = 1f
+                  private var sizeK = 1f
+
+                  private fun applyPrefs() {
+                      val p = getSharedPreferences("snow", MODE_PRIVATE)
+                      count = 20 + p.getInt("density", 50) * 4
+                      speed = 0.3f + p.getInt("speed", 50) / 100f * 1.7f
+                      sizeK = 0.5f + p.getInt("size", 50) / 100f * 1.5f
+                  }
+
+                  private fun make(top: Boolean): Flake {
+                      val z = rnd.nextFloat()
+                      return Flake(
+                          rnd.nextFloat() * w,
+                          if (top) -10f else rnd.nextFloat() * h,
+                          2f + z * 7f,
+                          50f + z * 180f,
+                          rnd.nextFloat() * 6.28f,
+                          z
+                      )
+                  }
+
+                  private fun syncFlakes() {
+                      if (w == 0 || h == 0) return
+                      while (flakes.size < count) flakes.add(make(false))
+                      while (flakes.size > count) flakes.removeAt(flakes.size - 1)
+                  }
+
+                  private fun loadBg() {
+                      if (w == 0 || h == 0) return
+                      val file = File(filesDir, "bg.jpg")
+                      val stamp = if (file.exists()) file.lastModified() else 0L
+                      if (stamp == bgStamp && bg != null) return
+                      bgStamp = stamp
+
+                      val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                      val c = Canvas(out)
+                      val src = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
+
+                      if (src != null) {
+                          val scale = maxOf(w / src.width.toFloat(), h / src.height.toFloat())
+                          val sw = w / scale
+                          val sh = h / scale
+                          val l = (src.width - sw) / 2f
+                          val t = (src.height - sh) / 2f
+                          c.drawBitmap(
+                              src,
+                              Rect(l.toInt(), t.toInt(), (l + sw).toInt(), (t + sh).toInt()),
+                              Rect(0, 0, w, h),
+                              Paint(Paint.FILTER_BITMAP_FLAG)
+                          )
+                          src.recycle()
+                      } else {
+                          val p = Paint()
+                          p.shader = LinearGradient(
+                              0f, 0f, 0f, h.toFloat(),
+                              0xFF0B1B3A.toInt(), 0xFF3C5A8C.toInt(),
+                              Shader.TileMode.CLAMP
+                          )
+                          c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+                      }
+                      bg?.recycle()
+                      bg = out
+                  }
+
+                  override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                      super.onSurfaceChanged(holder, format, width, height)
+                      w = width
+                      h = height
+                      bgStamp = -1L
+                      applyPrefs()
+                      loadBg()
+                      flakes.clear()
+                      syncFlakes()
+                  }
+
+                  override fun onVisibilityChanged(v: Boolean) {
+                      visible = v
+                      if (v) {
+                          applyPrefs()
+                          loadBg()
+                          syncFlakes()
+                          last = 0L
+                          handler.removeCallbacks(frame)
+                          handler.post(frame)
+                      } else {
+                          handler.removeCallbacks(frame)
+                      }
+                  }
+
+                  override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+                      visible = false
+                      handler.removeCallbacks(frame)
+                      super.onSurfaceDestroyed(holder)
+                  }
+
+                  override fun onDestroy() {
+                      visible = false
+                      handler.removeCallbacks(frame)
+                      bg?.recycle()
+                      bg = null
+                      super.onDestroy()
+                  }
+
+                  private fun drawFrame() {
+                      if (!visible) return
+                      val holder = surfaceHolder
+                      var c: Canvas? = null
+                      try {
+                          c = holder.lockCanvas()
+                          if (c != null) {
+                              val now = System.nanoTime()
+                              val dt = if (last == 0L) 0.016f
+                              else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                              last = now
+
+                              val b = bg
+                              if (b != null) c.drawBitmap(b, 0f, 0f, null) else c.drawColor(Color.BLACK)
+
+                              for (i in flakes.indices) {
+                                  val f = flakes[i]
+                                  f.ph += dt
+                                  f.y += f.v * speed * dt
+                                  f.x += sin(f.ph * 1.3f) * 40f * dt
+                                  if (f.y > h + 10) {
+                                      flakes[i] = make(true)
+                                      continue
+                                  }
+                                  paint.alpha = (90 + f.z * 165).toInt()
+                                  c.drawCircle(f.x, f.y, f.r * sizeK, paint)
+                              }
+                          }
+                      } finally {
+                          if (c != null) {
+                              try {
+                                  holder.unlockCanvasAndPost(c)
+                              } catch (e: Exception) {
+                              }
+                          }
+                      }
+                      handler.removeCallbacks(frame)
+                      if (visible) handler.postDelayed(frame, 16)
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snow-wallpaper-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
